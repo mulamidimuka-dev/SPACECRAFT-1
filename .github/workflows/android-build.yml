@@ -1,12 +1,19 @@
-name: Build Android APK
+name: SPACECRAFT-1 Android APK
 
 on:
   push:
     branches: [main]
+    paths:
+      - "spacecraft-src.zip"
+      - ".github/workflows/android-build.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: spacecraft-android-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-android:
@@ -17,36 +24,116 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Godot project
+      - name: Install Java and build utilities
+        shell: bash
         run: |
-          test -f spacecraft-src.zip
-          unzip -o spacecraft-src.zip -d .
-          test -f project.godot
-          test -f scenes/Terre.tscn
+          apt-get update
+          apt-get install -y --no-install-recommends openjdk-17-jdk curl unzip
+          java -version
+          javac -version
+          godot --version
 
-      - name: Register GameState autoload
-        shell: sh
+      - name: Extract and prepare Godot project
+        shell: bash
         run: |
-          if ! grep -q '^\[autoload\]' project.godot; then
-            printf '\n[autoload]\nGameState="*res://scripts/game_state.gd"\n' >> project.godot
-          elif ! grep -q '^GameState=' project.godot; then
-            sed -i '/^\[autoload\]/a GameState="*res://scripts/game_state.gd"' project.godot
+          set -euo pipefail
+          test -s spacecraft-src.zip
+          mkdir -p spacecraft
+          unzip -oq spacecraft-src.zip -d spacecraft
+          test -s spacecraft/project.godot
+          test -s spacecraft/export_presets.cfg
+          test -s spacecraft/scripts/hud.gd
+          test -s spacecraft/scripts/game_state.gd
+
+          # Fix the GDScript inference error reported by the previous CI run.
+          sed -i 's/var suivant =/var suivant: Variant =/' spacecraft/scripts/hud.gd
+
+          # Register the global GameState singleton if the project does not define it.
+          if ! grep -q '^\[autoload\]' spacecraft/project.godot; then
+            printf '\n[autoload]\nGameState="*res://scripts/game_state.gd"\n' >> spacecraft/project.godot
+          elif ! grep -q '^GameState=' spacecraft/project.godot; then
+            sed -i '/^\[autoload\]/a GameState="*res://scripts/game_state.gd"' spacecraft/project.godot
           fi
-          grep -A1 '^\[autoload\]' project.godot
 
-      - name: Import project resources
-        run: godot --headless --editor --path . --import --quit
+          echo "Project archive extracted and checked."
+          grep -n 'suivant' spacecraft/scripts/hud.gd || true
+          grep -A1 '^\[autoload\]' spacecraft/project.godot
+
+      - name: Install matching Godot Android export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT_VERSION="$(godot --version | awk '{print $2}')"
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}"
+          mkdir -p "$TEMPLATE_DIR" /tmp/godot-templates
+          curl -fL --retry 3             "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"             -o /tmp/godot-templates.tpz
+          unzip -oq /tmp/godot-templates.tpz -d /tmp/godot-templates
+          test -s /tmp/godot-templates/templates/android_debug.apk
+          test -s /tmp/godot-templates/templates/android_release.apk
+          cp -a /tmp/godot-templates/templates/. "$TEMPLATE_DIR/"
+          echo "Installed templates in $TEMPLATE_DIR"
+
+      - name: Configure Android SDK, Java and debug signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAVA_HOME_PATH="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+          test -x "$JAVA_HOME_PATH/bin/java"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+          mkdir -p "$HOME/.android" "$HOME/.config/godot"
+          keytool -genkeypair -v             -keystore "$HOME/.android/debug.keystore"             -storepass android             -alias androiddebugkey             -keypass android             -dname "CN=Android Debug,O=Android,C=US"             -keyalg RSA -keysize 2048 -validity 10000
+
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME_PATH"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+          echo "JAVA_HOME=$JAVA_HOME_PATH"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          cat "$HOME/.config/godot/editor_settings-4.tres"
+
+      - name: Import and validate project
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+          mkdir -p build/logs
+          godot --headless --editor --path spacecraft --import --quit 2>&1 | tee build/logs/import.log
 
       - name: Export Android debug APK
+        shell: bash
         run: |
-          mkdir -p build/android
-          godot --headless --path . --verbose --export-debug "Android" build/android/SPACECRAFT.apk
-          test -s build/android/SPACECRAFT.apk
+          set -euo pipefail
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+          mkdir -p build/android build/logs
+          godot --headless --path spacecraft --verbose --export-debug "Android" "$GITHUB_WORKSPACE/build/android/SPACECRAFT-1.apk" 2>&1 | tee build/logs/export.log
+          test -s build/android/SPACECRAFT-1.apk
+          sha256sum build/android/SPACECRAFT-1.apk | tee build/android/SHA256SUMS.txt
+          ls -lh build/android/SPACECRAFT-1.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SPACECRAFT-Android-APK
-          path: build/android/SPACECRAFT.apk
+          name: SPACECRAFT-1-Android-APK
+          path: |
+            build/android/SPACECRAFT-1.apk
+            build/android/SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SPACECRAFT-1-build-logs
+          path: build/logs/
+          if-no-files-found: ignore
           retention-days: 14
