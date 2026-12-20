@@ -25,18 +25,14 @@ jobs:
           test -f scenes/Terre.tscn
 
       - name: Register GameState autoload
+        shell: sh
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("project.godot")
-          s = p.read_text(encoding="utf-8")
-          entry = '[autoload]\nGameState="*res://scripts/game_state.gd"\n'
-          if "[autoload]" not in s:
-              s = s.rstrip() + "\n\n" + entry
-          elif "GameState=" not in s:
-              s = s.replace("[autoload]", "[autoload]\nGameState=\"*res://scripts/game_state.gd\"")
-          p.write_text(s, encoding="utf-8")
-          PY
+          if ! grep -q '^\[autoload\]' project.godot; then
+            printf '\n[autoload]\nGameState="*res://scripts/game_state.gd"\n' >> project.godot
+          elif ! grep -q '^GameState=' project.godot; then
+            sed -i '/^\[autoload\]/a GameState="*res://scripts/game_state.gd"' project.godot
+          fi
+          grep -A1 '^\[autoload\]' project.godot
 
       - name: Import project resources
         run: godot --headless --editor --path . --import --quit
