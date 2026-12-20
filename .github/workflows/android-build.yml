@@ -1,0 +1,56 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract Godot project
+        run: |
+          test -f spacecraft-src.zip
+          unzip -o spacecraft-src.zip -d .
+          test -f project.godot
+          test -f scenes/Terre.tscn
+
+      - name: Register GameState autoload
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("project.godot")
+          s = p.read_text(encoding="utf-8")
+          entry = '[autoload]\nGameState="*res://scripts/game_state.gd"\n'
+          if "[autoload]" not in s:
+              s = s.rstrip() + "\n\n" + entry
+          elif "GameState=" not in s:
+              s = s.replace("[autoload]", "[autoload]\nGameState=\"*res://scripts/game_state.gd\"")
+          p.write_text(s, encoding="utf-8")
+          PY
+
+      - name: Import project resources
+        run: godot --headless --editor --path . --import --quit
+
+      - name: Export Android debug APK
+        run: |
+          mkdir -p build/android
+          godot --headless --path . --verbose --export-debug "Android" build/android/SPACECRAFT.apk
+          test -s build/android/SPACECRAFT.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SPACECRAFT-Android-APK
+          path: build/android/SPACECRAFT.apk
+          if-no-files-found: error
+          retention-days: 14
