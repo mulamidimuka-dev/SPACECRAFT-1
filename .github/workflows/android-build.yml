@@ -63,7 +63,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          GODOT_VERSION="$(godot --version | sed -E 's/^v?([0-9]+\\.[0-9]+)\\.stable.*/\\1.stable/')"
+          GODOT_VERSION="$(godot --version | sed 's/^v//' | cut -d. -f1,2).stable"
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}"
           mkdir -p "$TEMPLATE_DIR" /tmp/godot-templates
           curl -fL --retry 3             "https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz"             -o /tmp/godot-templates.tpz
